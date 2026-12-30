@@ -266,7 +266,7 @@ function answering({ dist, authority, ask, setupOrigin = () => "" }) {
 * On a server on the internet, where another program does the encryption: nginx, Caddy, or the web server of a hosting provider.
 * It listens once and without encryption, because cPanel gives a program exactly one way in. `address` is the public one, and `well` says whether the shop's data is there.
 */
-async function serveBehind({ port, host, dist, authority, ask, address, well }) {
+async function serveBehind({ port, host, dist, authority, ask, address, well, setupPage = (_request, _response) => false }) {
 	const answer = answering({
 		dist,
 		authority,
@@ -290,6 +290,7 @@ async function serveBehind({ port, host, dist, authority, ask, address, well }) 
 			return looks && address() ? text(response, 308, "", { Location: address() + (request.url.startsWith("/") && !request.url.startsWith("//") ? request.url : "/") }) : text(response, 403, "Open this address with https.");
 		}
 		response.setHeader("Strict-Transport-Security", "max-age=31536000");
+		if (setupPage(request, response)) return;
 		answer(request, response);
 	});
 	server.maxConnections = 1e3;
@@ -5283,7 +5284,7 @@ var Engine = class {
 	}
 };
 // src/core/xlsx.ts
-var escape = (text) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+var escape$1 = (text) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
 var HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 var MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 var OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -5352,7 +5353,7 @@ function sheetXml({ rows, head, whole = [] }) {
 		if (at > 0 || index > 0) widths[index] = Math.max(widths[index] ?? 0, wide);
 		if (typeof cell === "object") return `<c ${place} s="${DATE}"><v>${serial(cell.date)}</v></c>`;
 		if (typeof cell === "number") return `<c ${place} s="${at < head ? whole.includes(index) ? COUNT : SUM : whole.includes(index) ? WHOLE : MONEY}"><v>${cell}</v></c>`;
-		return `<c ${place} s="${at === head ? HEADING : at < head ? BOLD : TEXT}" t="inlineStr"><is><t xml:space="preserve">${escape(cell)}</t></is></c>`;
+		return `<c ${place} s="${at === head ? HEADING : at < head ? BOLD : TEXT}" t="inlineStr"><is><t xml:space="preserve">${escape$1(cell)}</t></is></c>`;
 	}).join("")}</row>`).join("");
 	const cols = Array.from(widths, (width, index) => `<col min="${index + 1}" max="${index + 1}" width="${Math.min(46, Math.max(9, width ?? 0) + 2)}" customWidth="1"/>`).join("");
 	return `${HEAD}<worksheet xmlns="${MAIN}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="${head + 1}" topLeftCell="A${head + 2}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols && `<cols>${cols}</cols>`}<sheetData>${body}</sheetData></worksheet>`;
@@ -5443,7 +5444,7 @@ function xlsx(sheets) {
 	return zip([
 		["[Content_Types].xml", `${HEAD}<Types xmlns="${PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/>${numbered.map(({ id }) => `<Override PartName="/xl/worksheets/sheet${id}.xml" ContentType="${type}.worksheet+xml"/>`).join("")}</Types>`],
 		["_rels/.rels", `${HEAD}<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="rId1" Type="${OFFICE}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-		["xl/workbook.xml", `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${OFFICE}"><sheets>${numbered.map(({ sheet, id }) => `<sheet name="${escape(sheet.name)}" sheetId="${id}" r:id="rId${id}"/>`).join("")}</sheets></workbook>`],
+		["xl/workbook.xml", `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${OFFICE}"><sheets>${numbered.map(({ sheet, id }) => `<sheet name="${escape$1(sheet.name)}" sheetId="${id}" r:id="rId${id}"/>`).join("")}</sheets></workbook>`],
 		["xl/_rels/workbook.xml.rels", `${HEAD}<Relationships xmlns="${PACKAGE}/relationships">${numbered.map(({ id }) => `<Relationship Id="rId${id}" Type="${OFFICE}/worksheet" Target="worksheets/sheet${id}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${OFFICE}/styles" Target="styles.xml"/></Relationships>`],
 		["xl/styles.xml", STYLES],
 		...numbered.map(({ sheet, id }) => [`xl/worksheets/sheet${id}.xml`, sheetXml(sheet)])
@@ -12450,6 +12451,136 @@ var Hosting = class {
 		await this.door.fix?.();
 	}
 };
+// server/setup-page.ts
+var setupHeaders = {
+	"Cache-Control": "no-store",
+	"Content-Type": "text/html; charset=utf-8",
+	"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+	"X-Content-Type-Options": "nosniff",
+	"X-Frame-Options": "DENY",
+	"Referrer-Policy": "no-referrer"
+};
+var escape = (text) => text.replace(/[&<>"']/g, (char) => ({
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	"\"": "&quot;",
+	"'": "&#39;"
+})[char]);
+function render(token, error = "") {
+	return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect your database · Ease Service</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#131925;color:#edf0f6;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+  main{max-width:38rem;margin:clamp(1rem,7vh,5rem) auto;padding:0 1rem}
+  section{background:#202631;border:1px solid #414853;border-radius:1.25rem;padding:clamp(1rem,5vw,2rem)}
+  h1{margin:0 0 .5rem;font-size:clamp(1.6rem,6vw,2.1rem);line-height:1.2}
+  p{margin:0 0 1rem;color:#b9c2d2}
+  label{display:block;margin:.9rem 0 .3rem;font-weight:650}
+  input,select,textarea,button{font:inherit;border:1px solid #576174;border-radius:.65rem;padding:.65rem .75rem;color:inherit}
+  input,select,textarea{width:100%;background:#151b25}
+  button{margin-top:1rem;background:#5a46be;border-color:#8f7be5;font-weight:700;cursor:pointer}
+  code{overflow-wrap:anywhere}summary{cursor:pointer}details{margin-top:1rem}
+  .error{padding:.7rem .9rem;border-radius:.65rem;background:#442b32;color:#ffdce1}
+</style>
+<main><section>
+  <h1>Connect your database</h1>
+  <p>Paste a join code from Ease Service’s Shared database settings or a connection string.</p>
+  ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
+  <form method="post" action="/setup">
+    <input type="hidden" name="csrf" value="${token}">
+    <label for="database">Join code or connection string</label>
+    <input id="database" name="address" type="password" maxlength="16384" autocomplete="off" required>
+    <p>PostgreSQL <code>postgresql://user:password@host:5432/database</code><br>
+       MySQL <code>mysql://user:password@host:3306/database</code></p>
+    <label for="tls">Database TLS</label>
+    <select id="tls" name="tls">
+      <option value="">Automatic</option>
+      <option value="verify">Verify server certificate</option>
+      <option value="encrypt">Encryption only (no CA needed)</option>
+      <option value="off">Off (database on this server only)</option>
+    </select>
+    <details><summary>CA certificate (optional)</summary>
+      <label for="ca">CA certificate</label>
+      <textarea id="ca" name="ca" maxlength="32768" rows="5" placeholder="Paste the PEM from your database provider"></textarea>
+    </details>
+    <button type="submit">Connect database</button>
+  </form>
+</section></main></html>`;
+}
+/** This form has no dependency on the main web app or on its browser cache. */
+function databaseSetupPage(configure) {
+	const token = randomBytes(24).toString("base64url");
+	const redirect = (response, location) => {
+		response.writeHead(303, {
+			...setupHeaders,
+			Location: location
+		});
+		response.end();
+	};
+	const page = (request, response, status, error = "") => {
+		response.writeHead(status, setupHeaders);
+		response.end(request.method === "HEAD" ? void 0 : render(token, error));
+	};
+	async function submit(request, response, connect) {
+		if (!/^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(request.headers["content-type"] ?? "")) {
+			request.resume();
+			return page(request, response, 415, "Open the setup form and try again.");
+		}
+		const chunks = [];
+		let size = 0;
+		for await (const bytes of request.iterator({ destroyOnReturn: false })) {
+			size += bytes.length;
+			if (size > 163840) {
+				request.resume();
+				return page(request, response, 413, "The connection details are too long.");
+			}
+			chunks.push(bytes);
+		}
+		const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+		if (form.get("csrf") !== token) return page(request, response, 403, "Reload setup and try again.");
+		try {
+			await connect({
+				address: form.get("address"),
+				tls: form.get("tls"),
+				ca: form.get("ca")
+			});
+			redirect(response, "/");
+		} catch (error) {
+			page(request, response, 400, error instanceof Error ? error.message : "Could not connect. Try again.");
+		}
+	}
+	return (request, response) => {
+		const pathname = request.url?.split("?", 1)[0];
+		const reads = request.method === "GET" || request.method === "HEAD";
+		const connect = configure();
+		if (connect && reads && (pathname === "/" || pathname === "/join" || pathname === "/join/")) {
+			redirect(response, "/setup");
+			return true;
+		}
+		if (pathname !== "/setup" && pathname !== "/setup/") return false;
+		if (!connect) {
+			request.resume();
+			redirect(response, "/");
+		} else if (reads) page(request, response, 200);
+		else if (request.method === "POST") submit(request, response, connect).catch(() => {
+			if (!response.headersSent) page(request, response, 400, "Could not read the setup form. Try again.");
+			else response.destroy();
+		});
+		else {
+			request.resume();
+			response.writeHead(405, {
+				...setupHeaders,
+				Allow: "GET, HEAD, POST"
+			});
+			response.end();
+		}
+		return true;
+	};
+}
 // server/main.ts
 var HERE = import.meta.dirname;
 try {
@@ -12568,6 +12699,7 @@ function waitForDatabase(engine, name, ready) {
 	return new Promise((resolve) => {
 		let connecting = false;
 		configureDatabase = async (body) => {
+			if (!configureDatabase) throw new Wrong("This server is already configured. Open the sign-in page.");
 			if (connecting) throw new Wrong("Another connection is being tested. Try again shortly.");
 			const typed = typeof body.address === "string" ? body.address.trim() : "";
 			const tls = typeof body.tls === "string" ? body.tls : "";
@@ -12631,7 +12763,8 @@ async function run() {
 		authority,
 		ask,
 		address: () => address,
-		well: () => !trouble || configureDatabase !== null
+		well: () => !trouble || configureDatabase !== null,
+		setupPage: databaseSetupPage(() => configureDatabase)
 	});
 	end = () => door.close();
 	await note(door.port ? `Ease Service answers on port ${door.port}.` : "Ease Service answers to the web server in front of it.");

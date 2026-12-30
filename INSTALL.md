@@ -20,7 +20,7 @@ If the database runs on the same server, use a connection string with `localhost
 
 ## First browser startup
 
-With `EASE_DATABASE` unset on a new installation, open the public HTTPS address and use **Connect your database**. Paste a join code or a connection string. The scheme selects the database engine automatically.
+With `EASE_DATABASE` unset on a new installation, open the public HTTPS address and use **Connect your database**. You can also open `/setup` directly. Paste a join code or a connection string. The scheme selects the database engine automatically.
 
 - PostgreSQL uses `postgresql://user:password@host:5432/database` or `postgres://`.
 - MySQL or MariaDB uses `mysql://user:password@host:3306/database` or `mariadb://`.
