@@ -18,6 +18,14 @@ Two settings are needed:
 
 If the database runs on the same server, use a connection string with `localhost`, and set `EASE_DATABASE_TLS` to `off`.
 
+## On Render
+
+1. Create a **Node Web Service**. Set the root directory to the folder in GitHub that contains the release's `package.json`, `app.js`, `ease.mjs`, and `pages/`. Leave the root directory blank if the files are at the root of the repository.
+2. Set the build command to `npm install` and the start command to `npm start`. The release already includes the compiled web app and server.
+3. Set `EASE_DATABASE` under **Environment** to your existing Ease Service join code or database connection string. For Supabase, use the Session pooler connection string and port `5432`. Store credentials in Render's dashboard.
+4. Leave `HOST`, `PORT`, and `EASE_ADDRESS` unset to use Render's network settings and service URL. If this service uses a custom domain, set `EASE_ADDRESS` to its full HTTPS URL. On an older release, set `HOST=0.0.0.0` and set `EASE_ADDRESS` explicitly to the service URL.
+5. If the service has a persistent disk, set `EASE_DATA_DIR` to the disk's mount path. Ease Service uses it for its local SQLite copy, sign-in sessions, and backups. Use one instance so there is one server copy. The logs show `Ready:` and the public address once the shared database has been joined.
+
 ## On cPanel
 
 1. **Domains**: add `service.example.com`, and make sure it has a certificate (**SSL/TLS Status**).

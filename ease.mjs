@@ -2263,6 +2263,7 @@ var DEFAULTS = {
 	job_prefix: "SVC",
 	lead_days: "2",
 	job_footer: "",
+	company_logo: "",
 	modules_off: "",
 	sharing: "0",
 	tunnel: "",
@@ -2286,6 +2287,7 @@ var DEFAULTS = {
 	review_link: "",
 	msg_reminder: "Hello {name}, your {item} is due for {title} on {date}. Reply here or call {phone} to book a time.\n{company}",
 	msg_received: "Hello {name}, we have received your {item}. Your job number is {job}. Expected by {date}.\n{company} {phone}",
+	msg_status: "*{company}*\nService job *{job}*\nWork: {item}\nStatus: *{status}*\n{expected}\n{questions}",
 	msg_ready: "Hello {name}, your {item} is ready. Job {job}. {balance}\n{company} {phone}",
 	msg_done: "Hello {name}, thank you for choosing {company}. Job {job} is complete. {review}",
 	default_low_stock: "5",
@@ -6083,24 +6085,65 @@ async function settleStock(c, id, before = []) {
 }
 /** The number of the location, or else of the shop. */
 var phoneOf = (c, job) => c.places.find((one) => one.id === placeOf$1(c, job.place_id))?.phone || c.cfg.company_phone;
-/** Ready-made texts: [name, text]. `job` has been through veilJob. */
-function messages(c, job, items, lines) {
-	const open = job.status === STATUSES[0];
+/** Job timestamps use the shop's local clock. Older records may only have intake dates. */
+function newlyCreated(c, job) {
+	const clock = (value) => {
+		const date = String(value ?? "").trim().replace(" ", "T");
+		return Date.parse(date.length === 10 ? `${date}T00:00:00Z` : /(?:Z|[+-]\d\d:?\d\d)$/i.test(date) ? date : `${date}Z`);
+	};
+	const created = clock(job.created_at);
+	const received = clock(`${job.received_date ?? ""} ${job.received_time || "00:00"}`);
+	const age = clock(c.now()) - (Number.isFinite(created) ? created : received);
+	return age >= 0 && age < 864e5;
+}
+/** Renders a job template for the share dialog and its Settings preview. */
+function jobMessage(c, key, job, items, lines) {
 	const what = items.filter((item) => item.printer_status !== "Cancelled").map((item) => item.name).join(", ") || job.title || "job";
 	const due = round((job.total ?? 0) - (job.received ?? 0));
+	const phone = phoneOf(c, job);
+	const date = nice(job.estimated_completion);
 	const values = {
 		name: job.veiled === "none" ? "customer" : job.customer_name || "customer",
 		item: what,
 		job: job.job_number,
-		date: nice(job.estimated_completion) || "soon",
-		phone: phoneOf(c, job),
-		balance: c.can("service.amounts") && due > 0 ? `Balance to pay: ${c.money(due)}.` : ""
+		date: date || "soon",
+		phone,
+		balance: c.can("service.amounts") && due > 0 ? `Balance to pay: ${c.money(due)}.` : "",
+		status: job.status === "Cancelled" ? "Closed, not repaired" : job.status,
+		expected: job.status === STATUSES[0] && date ? `Expected by: ${date}` : "",
+		questions: phone ? `Questions? Call ${phone}` : ""
 	};
+	const text = fill(c, key, values);
+	if (key === "msg_received") return `${text}\n\n${shareText(c, job, items, lines)}`;
+	if (key !== "msg_done") return text;
+	const review = c.cfg.review_link.trim();
+	const thanks = job.status === "Cancelled" ? `Hello ${values.name}, thank you for choosing ${c.cfg.company}. Job ${values.job} has been closed without a repair.` : text;
+	const feedback = review ? `Please share your feedback: ${review}` : "Please reply to this message with your feedback.";
+	return review && thanks.includes(review) ? thanks : `${thanks}\n\n${feedback}`;
+}
+/** Ready-made texts: [name, text]. `job` has been through veilJob. */
+function messages(c, job, items, lines) {
+	const received = ["Job received and details", jobMessage(c, "msg_received", job, items, lines)];
+	const status = ["Job status", jobMessage(c, "msg_status", job, items, lines)];
+	const ready = ["It is ready", jobMessage(c, "msg_ready", job, items, lines)];
+	const thanks = ["Thank you and feedback", jobMessage(c, "msg_done", job, items, lines)];
+	const choices = [
+		status,
+		received,
+		ready,
+		thanks
+	];
+	let preferred = status;
+	if (job.status === STATUSES[0]) {
+		if (newlyCreated(c, job)) preferred = received;
+		if (items.length > 1 && items.some((item) => item.printer_status === "Completed")) choices.push(["Partly done", partText(c, job, items)]);
+	} else if (job.status === "Repaired") preferred = ready;
+	else if (CLOSED.includes(job.status)) preferred = thanks;
+	const alternatives = choices.filter((choice) => choice !== preferred && !(choice === ready && job.status === "Cancelled"));
 	return [
+		preferred,
+		...alternatives,
 		["Job details", shareText(c, job, items, lines)],
-		...open ? [["We received it", fill(c, "msg_received", values)]] : [],
-		...open && items.length > 1 && items.some((item) => item.printer_status === "Completed") ? [["Partly done", partText(c, job, items)]] : [],
-		...job.status !== "Cancelled" ? [["It is ready", fill(c, "msg_ready", values)], ["Thank you", fill(c, "msg_done", values)]] : [],
 		["For the technician", staffText(job, items)]
 	];
 }
@@ -7992,6 +8035,7 @@ var jobForm = read(TYPE, async (c, a) => {
 		priorities: PRIORITIES,
 		places: PLACES,
 		tax: c.cfg.tax_name,
+		defaultTax: Number(c.cfg.default_tax) || 0,
 		kinds: used,
 		amounts: c.can("service.amounts"),
 		assign: c.can("service.assign"),
@@ -9175,6 +9219,7 @@ var team_exports = /* @__PURE__ */ __exportAll({
 	distance: () => distance,
 	far: () => far,
 	myAttendance: () => myAttendance,
+	outsideAt: () => outsideAt,
 	payEntry: () => payEntry,
 	payEntryDelete: () => payEntryDelete,
 	payFinish: () => payFinish,
@@ -9219,6 +9264,7 @@ function distance(lat1, lon1, lat2, lon2) {
 var far = (metres) => metres >= 1e3 ? `${(metres / 1e3).toFixed(1)} km` : `${Math.trunc(metres)} m`;
 /** The rule that counts for this request. A phone that works on the shared database, or on the web version, is not on the shop's network in any way that could be checked, so there its location decides. */
 async function ruleFor(c) {
+	if (c.user.field_staff) return "record";
 	const rule = c.cfg.checkin_rule;
 	if (rule !== "network") return rule;
 	if (outside.kind === "server") return "gps";
@@ -9275,7 +9321,7 @@ async function whereNow(c, a) {
 		dist: Math.trunc(away),
 		place: inside ? place.name : ""
 	});
-	if (rule === "gps" && !c.user.field_staff) {
+	if (rule === "gps") {
 		if (acc > Number(c.cfg.gps_accuracy)) throw new UserError(`Your location is only known to about ${acc} m. Turn on precise location or go near a window, then try again.`);
 		if (!inside) throw new UserError(`You are ${far(away)} from ${place.name}. Check in and out within ${place.radius} m of it.`);
 	}
@@ -9283,6 +9329,21 @@ async function whereNow(c, a) {
 		spot,
 		note: inside ? place.name : `${far(away)} from ${place.name}`
 	};
+}
+/** Whether someone checked in or out away from every place of work, and where. */
+function outsideAt(record) {
+	if (!record) return null;
+	if (record.check_in_lat !== null && record.in_dist !== null && !record.in_place) return {
+		lat: record.check_in_lat,
+		lon: record.check_in_lon,
+		dist: record.in_dist
+	};
+	if (record.out_lat !== null && record.out_dist !== null && !record.out_place) return {
+		lat: record.out_lat,
+		lon: record.out_lon,
+		dist: record.out_dist
+	};
+	return null;
 }
 /** Today's record, or last night's when an overnight shift has not been checked out. */
 async function openRecord(c, user) {
@@ -10540,7 +10601,8 @@ var me = first(read([], async (c) => {
 			address: c.cfg.company_address,
 			email: c.cfg.company_email,
 			gstin: c.cfg.gstin,
-			footer: c.cfg.job_footer
+			footer: c.cfg.job_footer,
+			logo: c.cfg.company_logo
 		},
 		currency: c.cfg.currency,
 		country: c.cfg.country_code,
@@ -11113,7 +11175,6 @@ var reminderClose = save(["reminders.edit"], async (c, a) => {
 // src/calls/settings.ts
 var settings_exports = /* @__PURE__ */ __exportAll({
 	LATE: () => LATE,
-	MESSAGES: () => MESSAGES,
 	RULES: () => RULES,
 	activity: () => activity,
 	company: () => company,
@@ -11148,23 +11209,33 @@ var LATE = {
 var MESSAGES = [
 	[
 		"msg_received",
-		"We received it",
-		"{name} {item} {job} {date} {company} {phone}"
+		"Job received and details",
+		"{name} {item} {job} {date} {company} {phone}",
+		"Pending job under 24 hours. The job details follow this text."
+	],
+	[
+		"msg_status",
+		"Job status",
+		"{name} {item} {job} {company} {status} {expected} {questions} {date} {phone}",
+		"Pending job 24 hours or older."
 	],
 	[
 		"msg_ready",
 		"It is ready",
-		"{name} {item} {job} {balance} {company} {phone}"
+		"{name} {item} {job} {balance} {company} {phone}",
+		"Repaired job."
 	],
 	[
 		"msg_done",
-		"Thank you",
-		"{name} {item} {job} {review} {company} {phone}"
+		"Thank you and feedback",
+		"{name} {item} {job} {review} {company} {phone}",
+		"Closed job. If there is no review link, the customer is asked to reply with feedback."
 	],
 	[
 		"msg_reminder",
 		"Service reminder",
-		"{name} {item} {title} {date} {company} {phone}"
+		"{name} {item} {title} {date} {company} {phone}",
+		"Service due reminder."
 	]
 ];
 var COMPANY = [
@@ -11172,6 +11243,7 @@ var COMPANY = [
 	"company_phone",
 	"company_email",
 	"company_address",
+	"company_logo",
 	"gstin",
 	"job_footer",
 	"timezone",
@@ -11195,11 +11267,17 @@ var company = read(EDIT, async (c) => ({
 /** Only what was sent is changed, so a screen can save one answer at a time. */
 var read1 = (a, rules) => Object.fromEntries(Object.entries(rules).filter(([key]) => key in a).map(([key, rule]) => [key, rule(a[key])]));
 var plain = (value) => text$1(value, 600);
+var logo = (value) => {
+	if (value === "") return "";
+	if (typeof value !== "string" || value.length > 7e5 || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) throw new UserError("Choose a PNG, JPEG or WebP logo up to 512 KB.");
+	return value;
+};
 var COMPANY_RULES = {
 	company: (value) => need(value, "Company name", 120),
 	company_phone: plain,
 	company_email: plain,
 	company_address: plain,
+	company_logo: logo,
 	gstin: plain,
 	job_footer: plain,
 	timezone: (value) => {
@@ -11449,19 +11527,39 @@ var kindSave = save(EDIT, async (c, a) => {
 	};
 });
 /** The text as a customer would get it. */
-var sample = (c, key) => fill(c, key, {
-	name: "Ravi Verma",
-	item: `${c.kinds.find((kind) => kind.active)?.name ?? "Item"} 1234`,
-	job: `${c.cfg.job_prefix}-001`,
-	date: nice(c.today()),
-	title: "Oil change",
-	balance: `Balance to pay: ${c.money(400)}.`
-});
+function sample(c, key) {
+	const kind = c.kinds.find((one) => one.active)?.name ?? "Item";
+	const item = `${kind} 1234`;
+	const job = {
+		customer_name: "Ravi Verma",
+		job_number: `${c.cfg.job_prefix}-001`,
+		estimated_completion: c.today(),
+		title: "General service",
+		status: key === "msg_ready" ? "Repaired" : key === "msg_done" ? "Closed" : "Pending",
+		total: 400
+	};
+	if (key === "msg_reminder") return fill(c, key, {
+		name: job.customer_name,
+		item,
+		job: job.job_number,
+		date: nice(c.today()),
+		title: "General service"
+	});
+	return jobMessage(c, key, job, [{
+		name: item,
+		kind_name: kind
+	}], [{
+		item_description: "Labour",
+		quantity: 1,
+		unit_price: 400
+	}]);
+}
 var messageForm = read(EDIT, async (c) => ({
-	messages: MESSAGES.map(([key, name, words]) => ({
+	messages: MESSAGES.map(([key, name, words, when]) => ({
 		key,
 		name,
 		words,
+		when,
 		text: c.cfg[key],
 		own: c.cfg[key] !== DEFAULTS[key],
 		sample: sample(c, key)
@@ -12356,6 +12454,7 @@ try {
 	process.loadEnvFile(path.join(HERE, "settings.env"));
 } catch {}
 var setting = (name) => (process.env[name] ?? "").trim();
+var onRender = setting("RENDER") === "true";
 var folder = path.resolve(HERE, setting("EASE_DATA_DIR") || "data");
 var file = (name) => path.join(folder, name);
 var pause = (seconds) => new Promise((resolve) => {
@@ -12406,7 +12505,7 @@ var ask = (asked) => hosting && !trouble ? hosting.answer(asked) : Promise.resol
 });
 var Wrong = class extends Error {};
 function publicAddress() {
-	const typed = setting("EASE_ADDRESS").replace(/\/+$/, "").toLowerCase();
+	const typed = (setting("EASE_ADDRESS") || (onRender ? setting("RENDER_EXTERNAL_URL") : "")).replace(/\/+$/, "").toLowerCase();
 	if (!typed) throw new Wrong("EASE_ADDRESS is missing. It is the address that people open, such as https://service.example.com.");
 	if (!/^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(typed)) throw new Wrong("EASE_ADDRESS has to look like https://service.example.com, with https and without a folder.");
 	return typed;
@@ -12458,7 +12557,7 @@ async function run() {
 	let address = "";
 	const door = await serveBehind({
 		port: Number(setting("PORT")) || 8080,
-		host: setting("HOST") || "127.0.0.1",
+		host: setting("HOST") || (onRender ? "0.0.0.0" : "127.0.0.1"),
 		dist: path.resolve(setting("EASE_PAGES") || path.join(HERE, "pages")),
 		authority,
 		ask,
