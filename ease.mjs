@@ -141,7 +141,7 @@ var FROM = {
 	hosted: (request) => String(request.headers["x-forwarded-for"] ?? "").split(",").at(-1).trim().slice(0, 45) || FROM.network(request)
 };
 /** Answers requests with the files of the app, or with what `ask` says. */
-function answering({ dist, authority, ask }) {
+function answering({ dist, authority, ask, setupOrigin = () => "" }) {
 	const files = /* @__PURE__ */ new Map();
 	function send(request, response, status, type, body, extra = {}) {
 		response.writeHead(status, {
@@ -215,6 +215,7 @@ function answering({ dist, authority, ask }) {
 					error: "Open this address with https.",
 					code: "failed"
 				}));
+				if (pathname === "/api/server-setup" && (!setupOrigin() || request.headers.origin !== setupOrigin() || !/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] ?? ""))) return await reply(403, JSON.stringify({ error: "Open the setup form at the public HTTPS address." }));
 				const token = /^Bearer (\S{1,200})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
 				let device = "";
 				try {
@@ -269,7 +270,8 @@ async function serveBehind({ port, host, dist, authority, ask, address, well }) 
 	const answer = answering({
 		dist,
 		authority,
-		ask
+		ask,
+		setupOrigin: address
 	})(false, "hosted");
 	const text = (response, status, words, extra = {}) => {
 		response.writeHead(status, {
@@ -3490,7 +3492,7 @@ var secret = (text) => /^(\[.*\]|<.*>|\*+)$/.test(text) ? "" : text;
 var encryption = (mode) => !mode ? {} : { tls: /^disabled?$/i.test(mode) ? "off" : "verify" };
 /** Reads postgresql://user:password@host:port/name, the same for MySQL, or host=... user=... dbname=... Null when it is neither. */
 function readAddress(text) {
-	const line = text.trim().replace(/^psql\s+/i, "").replace(/^(["'])(.*)\1$/s, "$2").trim();
+	const line = text.trim().replace(/^(?:export\s+)?(?:DATABASE_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|MARIADB_URL)\s*=\s*/i, "").replace(/^psql\s+/i, "").replace(/^(["'])(.*)\1$/s, "$2").trim();
 	const url = /^(postgres(?:ql)?|mysql|mariadb):\/\/([^:@/]+)(?::(.*))?@([^:/?@,\s]+)(?::(\d+))?(?:\/([^?\s]*))?(?:\?(\S*))?$/i.exec(line);
 	if (url) {
 		const [, kind, user, password, host, port, database, query] = url;
@@ -4185,8 +4187,8 @@ var Remote = class Remote {
 		});
 	}
 	/** Null for a database without a workspace, otherwise what is known about it. */
-	async look() {
-		await this.prepare();
+	async look(prepare = true) {
+		if (prepare) await this.prepare();
 		return this.tx(async () => {
 			const meta = await this.one("SELECT workspace FROM ease_sync_meta WHERE id=1");
 			if (!meta) return null;
@@ -5096,8 +5098,8 @@ var Engine = class {
 		}
 	}
 	/** What is in that database: null when it is empty. */
-	look(login) {
-		return this.alone(() => this.using(login, (server) => server.look()));
+	look(login, prepare = true) {
+		return this.alone(() => this.using(login, (server) => server.look(prepare)));
 	}
 	/** Puts this device's data in the shared database and starts syncing. */
 	begin(login, name, replace = false) {
@@ -12490,19 +12492,38 @@ var trouble = {
 	code: "offline"
 };
 var hosting = null;
+var configureDatabase = null;
 var blocked = (error) => {
 	trouble = {
 		error,
 		code: "closed"
 	};
 };
-var ask = (asked) => hosting && !trouble ? hosting.answer(asked) : Promise.resolve({
-	status: asked.path === "/api/known" ? 401 : 200,
-	body: JSON.stringify({
-		ease: 1,
-		...trouble
-	})
+var setupReply = (status, body) => ({
+	status,
+	body: JSON.stringify(body)
 });
+async function ask(asked) {
+	if (asked.path === "/api/server-setup") {
+		if (!configureDatabase) return setupReply(404, { available: false });
+		try {
+			const body = JSON.parse(asked.body);
+			if (body?.action === "status") return setupReply(200, { available: true });
+			if (body?.action !== "connect") return setupReply(400, { error: "Open the database setup form and try again." });
+			await configureDatabase(body);
+			return setupReply(200, { connected: true });
+		} catch (error) {
+			return setupReply(400, { error: error instanceof Wrong ? error.message : "Database setup could not be completed. Check the login and try again." });
+		}
+	}
+	return hosting && !trouble ? hosting.answer(asked) : {
+		status: asked.path === "/api/known" ? 401 : 200,
+		body: JSON.stringify({
+			ease: 1,
+			...trouble
+		})
+	};
+}
 var Wrong = class extends Error {};
 function publicAddress() {
 	const typed = (setting("EASE_ADDRESS") || (onRender ? setting("RENDER_EXTERNAL_URL") : "")).replace(/\/+$/, "").toLowerCase();
@@ -12510,23 +12531,71 @@ function publicAddress() {
 	if (!/^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(typed)) throw new Wrong("EASE_ADDRESS has to look like https://service.example.com, with https and without a folder.");
 	return typed;
 }
-function databaseLogin() {
-	const typed = setting("EASE_DATABASE");
-	if (!typed) throw new Wrong("EASE_DATABASE is missing. Paste the join code of the app there (Settings, Shared database), or a connection string such as postgres://name:password@host/database.");
+function databaseLogin(typed, tls = "", ca = "") {
+	if (!typed || typed.length > 16384) throw new Wrong("Enter an Ease Service join code or a database connection string.");
 	try {
-		const login = readJoinCode(typed)?.login ?? cleanLogin({ address: typed });
-		const strict = setting("EASE_DATABASE_TLS");
 		return {
-			...login,
+			...readJoinCode(typed)?.login ?? cleanLogin({ address: typed }),
 			...[
 				"verify",
 				"encrypt",
 				"off"
-			].includes(strict) ? { tls: strict } : {}
+			].includes(tls) ? { tls } : {},
+			...ca ? { ca } : {}
 		};
-	} catch (error) {
-		throw new Wrong(`EASE_DATABASE cannot be used: ${error.message}`);
+	} catch {
+		throw new Wrong("That database login could not be read. Check your join code or connection string.");
 	}
+}
+async function savedDatabase() {
+	const configured = setting("EASE_DATABASE");
+	if (configured) return databaseLogin(configured, setting("EASE_DATABASE_TLS"));
+	let saved;
+	try {
+		saved = await readFile(file("database.json"), "utf8");
+	} catch (error) {
+		if (error.code === "ENOENT") return null;
+		throw new Wrong("The saved database settings are unreadable. Check the server data folder.");
+	}
+	try {
+		return cleanLogin(JSON.parse(saved));
+	} catch {
+		throw new Wrong("The saved database settings are invalid. Restore database.json or set EASE_DATABASE.");
+	}
+}
+/** Open only for the initial configuration. The shared database must already contain a workspace. */
+function waitForDatabase(engine, name, ready) {
+	return new Promise((resolve) => {
+		let connecting = false;
+		configureDatabase = async (body) => {
+			if (connecting) throw new Wrong("Another connection is being tested. Try again shortly.");
+			const typed = typeof body.address === "string" ? body.address.trim() : "";
+			const tls = typeof body.tls === "string" ? body.tls : "";
+			const ca = typeof body.ca === "string" ? body.ca.trim() : "";
+			if (![
+				"",
+				"verify",
+				"encrypt",
+				"off"
+			].includes(tls) || ca.length > 32768) throw new Wrong("Check the TLS settings.");
+			const candidate = databaseLogin(typed, tls, ca);
+			if (candidate.tls === "off" && !isLocal(candidate.host)) throw new Wrong("Choose TLS for a database on another host.");
+			connecting = true;
+			try {
+				if (!(await engine.look(candidate, false))?.records) throw new Wrong("Enable sharing in your existing Ease Service app before connecting this server.");
+				await engine.join(candidate, name);
+				configureDatabase = null;
+				resolve(candidate);
+				await Promise.race([ready, pause(5)]);
+			} catch (error) {
+				if (error instanceof Wrong) throw error;
+				if (error instanceof SyncError && !error.message.startsWith("The shared database reported a problem:")) throw new Wrong(error.message);
+				throw new Wrong("The database could not be joined. Check that it already holds a shared Ease Service workspace and that this user can write to it.");
+			} finally {
+				connecting = false;
+			}
+		};
+	});
 }
 /** Two programs on the same data would undo each other's work. The system opens this lock by itself when a program ends, however it ends. */
 async function alone() {
@@ -12562,14 +12631,14 @@ async function run() {
 		authority,
 		ask,
 		address: () => address,
-		well: () => !trouble
+		well: () => !trouble || configureDatabase !== null
 	});
 	end = () => door.close();
 	await note(door.port ? `Ease Service answers on port ${door.port}.` : "Ease Service answers to the web server in front of it.");
 	let login;
 	try {
 		address = publicAddress();
-		login = databaseLogin();
+		login = await savedDatabase();
 	} catch (error) {
 		if (!(error instanceof Wrong)) throw error;
 		blocked(error.message);
@@ -12581,7 +12650,9 @@ async function run() {
 	const desk = new Desk(db);
 	const engine = new Engine(db, connect, {
 		load: async () => login,
-		save: async () => void 0
+		save: async (saved) => {
+			if (!login && saved) await put("database.json", JSON.stringify(saved));
+		}
 	});
 	const host = new Hosting(desk, {
 		start: async () => ({
@@ -12633,6 +12704,7 @@ async function run() {
 	let due;
 	end = async () => {
 		over = true;
+		configureDatabase = null;
 		clearInterval(due);
 		trouble = {
 			error: "Ease Service is starting again.",
@@ -12644,8 +12716,24 @@ async function run() {
 		sqlite.close();
 		lock.close();
 	};
+	let joinedInSetup = false;
+	let finishSetup;
+	if (!login) {
+		if (await db.hold(() => syncStatus(db))) {
+			blocked("Restore the database settings for this server. It already has a shared workspace.");
+			return note("Restore database.json in the server data folder, or set EASE_DATABASE.");
+		}
+		blocked("Connect this server to your shared database.");
+		const configured = waitForDatabase(engine, name, new Promise((resolve) => {
+			finishSetup = resolve;
+		}));
+		await note(`Database setup is available at ${address}.`);
+		login = await configured;
+		joinedInSetup = true;
+		await note("Joined the shared database from the setup form.");
+	}
 	/** Joins the shop, however long it takes until the database is there. */
-	for (let said = ""; !over;) {
+	for (let said = ""; !over && !joinedInSetup;) {
 		try {
 			if (await db.hold(() => syncStatus(db))) try {
 				await engine.cycle();
@@ -12698,6 +12786,7 @@ async function run() {
 	engine.start();
 	hosting = host;
 	trouble = null;
+	finishSetup?.();
 	await note(`Ready: ${address}`);
 	const work = () => void runDue(db).then(({ error }) => {
 		if (error) note(`Email or copy: ${error}`);

@@ -9,7 +9,7 @@ This is the web version of Ease Service, for phones and computers that cannot in
 - The shop in a shared database. In the app: **Settings, Shared database**.
 - The same version of Ease Service on all devices.
 
-Two settings are needed:
+The server needs its public address and a connection to the shared database:
 
 | Setting | What goes there |
 |---|---|
@@ -18,11 +18,22 @@ Two settings are needed:
 
 If the database runs on the same server, use a connection string with `localhost`, and set `EASE_DATABASE_TLS` to `off`.
 
+## First browser startup
+
+With `EASE_DATABASE` unset on a new installation, open the public HTTPS address and use **Connect your database**. Paste a join code or a connection string. The scheme selects the database engine automatically.
+
+- PostgreSQL uses `postgresql://user:password@host:5432/database` or `postgres://`.
+- MySQL or MariaDB uses `mysql://user:password@host:3306/database` or `mariadb://`.
+
+You can paste a provider's full `DATABASE_URL=...` line. Choose certificate verification or encrypted transport without a CA file.
+
+Complete this step while access to the site is restricted. The first person to complete the form chooses the database. After the connection succeeds, the site opens sign-in. Back up the private `database.json` in the server data folder. It holds database credentials and keeps the installer closed on restart. A server configured through the environment continues to use `EASE_DATABASE`.
+
 ## On Render
 
 1. Create a **Node Web Service**. Set the root directory to the folder in GitHub that contains the release's `package.json`, `app.js`, `ease.mjs`, and `pages/`. Leave the root directory blank if the files are at the root of the repository.
 2. Set the build command to `npm install` and the start command to `npm start`. The release already includes the compiled web app and server.
-3. Set `EASE_DATABASE` under **Environment** to your existing Ease Service join code or database connection string. For Supabase, use the Session pooler connection string and port `5432`. Store credentials in Render's dashboard.
+3. On a service with a persistent disk, leave `EASE_DATABASE` unset if you want to use the first-run browser form. With an ephemeral disk, use `EASE_DATABASE` under **Environment** so the connection survives redeploys. For Supabase, use the Session pooler connection string and port `5432`.
 4. Leave `HOST`, `PORT`, and `EASE_ADDRESS` unset to use Render's network settings and service URL. If this service uses a custom domain, set `EASE_ADDRESS` to its full HTTPS URL. On an older release, set `HOST=0.0.0.0` and set `EASE_ADDRESS` explicitly to the service URL.
 5. If the service has a persistent disk, set `EASE_DATA_DIR` to the disk's mount path. Ease Service uses it for its local SQLite copy, sign-in sessions, and backups. Use one instance so there is one server copy. The logs show `Ready:` and the public address once the shared database has been joined.
 
@@ -82,7 +93,7 @@ On the phone, **Add to Home screen** in the menu of the browser puts an icon nex
 
 - The page says that something is missing: check the two settings, then restart.
 - The reason for a problem is in `data/log.txt`.
-- `https://service.example.com/health` answers `ok` while everything runs. A service that watches websites can use it.
+- `https://service.example.com/health` answers `ok` while the service is ready or waiting at its first-run database form.
 
 ## Updates and copies
 
