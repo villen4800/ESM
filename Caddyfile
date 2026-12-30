@@ -1,4 +1,0 @@
-# The web server in front. It gets and renews the certificate by itself. Put your own address here.
-service.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
